@@ -17,7 +17,7 @@ pub fn init_tracing(service_name: &str, otel_endpoint: &str) -> Option<opentelem
         .with_batch_exporter(exporter, opentelemetry_sdk::runtime::Tokio)
         .build();
 
-    let tracer = provider.tracer(service_name.to_string());
+    let _tracer = provider.tracer(service_name.to_string());
     let _ = opentelemetry::global::set_tracer_provider(provider.clone());
 
     tracing::info!(endpoint = otel_endpoint, "OTLP tracing initialized");

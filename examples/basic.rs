@@ -29,6 +29,7 @@ async fn main() {
 
     Harness::new(config)
         .register(HelloService, ServiceContract::new("hello"), "/api/hello")
+        .await
         .serve("127.0.0.1:3000")
         .await;
 }

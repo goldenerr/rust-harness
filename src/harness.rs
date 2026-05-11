@@ -1,15 +1,20 @@
 use std::sync::Arc;
 use std::net::SocketAddr;
+use std::time::Duration;
 use axum::{Router, routing::any, extract::Path};
 use crate::config::HarnessConfig;
 use crate::contract::ServiceContract;
 use crate::service::Service;
 use crate::bus::ServiceBus;
 use crate::evaluator::Evaluator;
+use crate::evaluator::health::HealthChecker;
 use crate::telemetry;
 
 pub struct Harness {
     bus: ServiceBus,
+    #[allow(dead_code)]
+    evaluator: Arc<Evaluator>,
+    health_checker: Arc<HealthChecker>,
 }
 
 impl Harness {
@@ -19,18 +24,33 @@ impl Harness {
         telemetry::metrics::init_metrics(config.metrics_port);
 
         let evaluator = Arc::new(Evaluator::new());
-        let bus = ServiceBus::new(evaluator);
-        Self { bus }
+        let health_checker = Arc::new(HealthChecker::new(Duration::from_secs(10)));
+        let health_registry = health_checker.registry();
+        let bus = ServiceBus::new(evaluator.clone(), health_registry);
+
+        Self { bus, evaluator, health_checker }
     }
 
-    pub fn register(mut self, service: impl Service + 'static, contract: ServiceContract, route: &'static str) -> Self {
-        self.bus.register(Arc::new(service), contract, route);
+    pub async fn register(
+        mut self,
+        service: impl Service + 'static,
+        contract: ServiceContract,
+        route: &'static str,
+    ) -> Self {
+        self.bus.register(Arc::new(service), contract, route).await;
         self
     }
 
     pub async fn serve(self, addr: &str) {
         let bus = Arc::new(self.bus);
+        let health_checker = self.health_checker;
 
+        // Background: health check loop
+        tokio::spawn(async move {
+            health_checker.run().await;
+        });
+
+        // Axum router
         let app = Router::new()
             .route("/{*path}", any({
                 let bus = bus.clone();
@@ -39,7 +59,10 @@ impl Harness {
                     async move {
                         let resp = bus.dispatch(&format!("/{}", path)).await;
                         let (parts, body_str) = resp.into_parts();
-                        axum::response::Response::from_parts(parts, axum::body::Body::from(body_str))
+                        axum::response::Response::from_parts(
+                            parts,
+                            axum::body::Body::from(body_str),
+                        )
                     }
                 }
             }));
