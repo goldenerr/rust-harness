@@ -3,7 +3,7 @@ pub mod metrics;
 pub mod trace;
 pub mod enforcer;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use dashmap::DashMap;
 
 use crate::contract::ServiceContract;
@@ -29,6 +29,8 @@ pub struct Evaluator {
     rate_limiters: DashMap<String, Mutex<TokenBucket>>,
     circuit_breakers: DashMap<String, Arc<CircuitBreaker>>,
     backpressure_guards: DashMap<String, Arc<BackpressureGuard>>,
+    /// All registered contracts, used by the background enforcement loop.
+    contracts: RwLock<Vec<ServiceContract>>,
 }
 
 impl Evaluator {
@@ -38,12 +40,16 @@ impl Evaluator {
             rate_limiters: DashMap::new(),
             circuit_breakers: DashMap::new(),
             backpressure_guards: DashMap::new(),
+            contracts: RwLock::new(Vec::new()),
         }
     }
 
     /// Register per-service guards from the contract.
     pub fn register_contract(&self, contract: &ServiceContract) {
         let name = contract.name.to_string();
+
+        // Store contract for periodic enforcement
+        self.contracts.write().unwrap().push(contract.clone());
 
         // Rate limiter — use capacity.max_qps as the intuitive setting
         let rl_qps = contract.capacity.max_qps;
@@ -66,6 +72,11 @@ impl Evaluator {
                 1000, // acquire timeout 1s
             )),
         );
+    }
+
+    /// Returns a snapshot of all registered contracts for periodic enforcement.
+    pub fn contracts_snapshot(&self) -> Vec<ServiceContract> {
+        self.contracts.read().unwrap().clone()
     }
 
     /// Pre-request guard chain: RateLimit → CircuitBreaker → Backpressure.

@@ -8,6 +8,7 @@ use crate::service::Service;
 use crate::bus::ServiceBus;
 use crate::evaluator::Evaluator;
 use crate::evaluator::health::HealthChecker;
+use crate::evaluator::enforcer::ContractEnforcer;
 use crate::telemetry;
 
 pub struct Harness {
@@ -44,10 +45,38 @@ impl Harness {
     pub async fn serve(self, addr: &str) {
         let bus = Arc::new(self.bus);
         let health_checker = self.health_checker;
+        let evaluator = self.evaluator;
 
-        // Background: health check loop
+        // Background: health check loop (10s)
         tokio::spawn(async move {
             health_checker.run().await;
+        });
+
+        // Background: contract enforcement loop (30s)
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                let contracts = evaluator.contracts_snapshot();
+                for contract in &contracts {
+                    let violations = ContractEnforcer::check(contract, &evaluator.metrics);
+                    for v in &violations {
+                        tracing::warn!(
+                            service = contract.name,
+                            violation = %v,
+                            "contract violation"
+                        );
+                    }
+                    if !violations.is_empty() {
+                        tracing::error!(
+                            service = contract.name,
+                            count = violations.len(),
+                            "{} contract violations detected",
+                            violations.len()
+                        );
+                    }
+                }
+            }
         });
 
         // Axum router
