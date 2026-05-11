@@ -13,4 +13,5 @@ pub use contract::{
     ServiceContract, CapacityContract, QualityContract, HealthContract,
     ResilienceContract, CircuitConfig, RateLimitConfig, FailureAction,
 };
-pub use service::{Service, Context, HealthStatus, HarnessError, Response};
+pub use service::{HealthStatus, HarnessError, Response, ServiceContext};
+// Service is a trait — re-exported for use in trait bounds via harness::Service
