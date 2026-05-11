@@ -14,4 +14,5 @@ pub use contract::{
     ResilienceContract, CircuitConfig, RateLimitConfig, FailureAction,
 };
 pub use service::{HealthStatus, HarnessError, Response, ServiceContext};
-// Service is a trait — re-exported for use in trait bounds via harness::Service
+// Use `harness::Service` directly for the trait
+pub use service::Service;

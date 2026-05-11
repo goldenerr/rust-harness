@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use std::time::Instant;
-use crate::contract::ServiceContract;
 
 pub type Response = http::Response<String>;
 
@@ -33,8 +32,6 @@ impl ServiceContext {
 
 #[async_trait]
 pub trait Service: Send + Sync {
-    fn contract() -> ServiceContract where Self: Sized;
-    fn route() -> &'static str;
     async fn handle(&self, ctx: ServiceContext) -> Result<Response, HarnessError>;
     async fn health(&self) -> HealthStatus;
 }
