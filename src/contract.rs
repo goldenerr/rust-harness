@@ -85,6 +85,11 @@ pub struct QualityContract {
     /// 最大内存使用（MB），预留字段，当前未强制执行
     /// 默认：128MB
     pub max_memory_mb: u64,
+
+    /// 单次请求处理超时（毫秒）
+    /// 超过此时间后，ServiceBus 返回 HTTP 504 并记录一次错误
+    /// 默认：30000ms
+    pub request_timeout_ms: u64,
 }
 
 /// 健康契约：定义健康检查的策略
@@ -219,6 +224,7 @@ impl ServiceContract {
                 p99_latency_ms: 100,
                 error_rate_pct: 1.0,
                 max_memory_mb: 128,
+                request_timeout_ms: 30_000,
             },
             health: HealthContract {
                 interval_secs: 10,
@@ -246,6 +252,12 @@ impl ServiceContract {
     /// Builder 方法：设置 P99 延迟上限（毫秒）
     pub fn p99(mut self, v: u64) -> Self {
         self.quality.p99_latency_ms = v;
+        self
+    }
+
+    /// Builder 方法：设置单次请求处理超时（毫秒）
+    pub fn request_timeout_ms(mut self, v: u64) -> Self {
+        self.quality.request_timeout_ms = v;
         self
     }
 

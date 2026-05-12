@@ -45,14 +45,8 @@ pub fn init_metrics(port: u16) {
         .expect("failed to install Prometheus exporter");
 
     // 注册指标描述（方便 Prometheus/Grafana 识别）
-    metrics::describe_counter!(
-        "harness_requests_total",
-        "total requests per service"
-    );
-    metrics::describe_gauge!(
-        "harness_requests_active",
-        "active requests per service"
-    );
+    metrics::describe_counter!("harness_requests_total", "total requests per service");
+    metrics::describe_gauge!("harness_requests_active", "active requests per service");
     metrics::describe_histogram!(
         "harness_request_duration_seconds",
         "request duration histogram"

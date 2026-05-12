@@ -21,8 +21,8 @@
 //! curl http://localhost:9090/metrics
 //! ```
 
-use harness::*;
 use async_trait::async_trait;
+use harness::*;
 
 /// 一个简单的 Hello 服务
 ///
@@ -39,10 +39,7 @@ impl Service for HelloService {
     /// 处理请求：返回包含 trace_id 的问候消息
     async fn handle(&self, ctx: ServiceContext) -> Result<Response, HarnessError> {
         // 构造响应体：包含服务名和追踪 ID
-        let body = format!(
-            "Hello from {}! trace_id={}",
-            ctx.service_name, ctx.trace_id
-        );
+        let body = format!("Hello from {}! trace_id={}", ctx.service_name, ctx.trace_id);
 
         // 构建 HTTP 200 响应
         let mut resp = Response::new(body);
@@ -79,11 +76,7 @@ async fn main() {
     Harness::new(config)
         // 注册服务：HelloService 绑定到路由 "/api/hello"
         // ServiceContract::new("hello") 使用默认契约（1000 QPS, 100ms P99 等）
-        .register(
-            HelloService,
-            ServiceContract::new("hello"),
-            "/api/hello",
-        )
+        .register(HelloService, ServiceContract::new("hello"), "/api/hello")
         .await // register 现在是 async（因为内部需要获取 RwLock 写锁）
         // 启动 HTTP 服务器，监听 127.0.0.1:3000
         .serve("127.0.0.1:3000")

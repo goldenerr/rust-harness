@@ -1,9 +1,9 @@
+use harness::contract::*;
+use harness::evaluator::enforcer::{ContractEnforcer, Violation};
+use harness::evaluator::metrics::MetricsCollector;
+use harness::evaluator::*;
 use std::sync::Arc;
 use std::time::Duration;
-use harness::contract::*;
-use harness::evaluator::*;
-use harness::evaluator::metrics::MetricsCollector;
-use harness::evaluator::enforcer::{ContractEnforcer, Violation};
 
 // ━━━ ContractEnforcer ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -17,7 +17,9 @@ fn test_enforcer_error_rate_violation() {
     let contract = ServiceContract::new("svc"); // error_rate_pct = 1.0
     let violations = ContractEnforcer::check(&contract, &metrics);
     assert!(!violations.is_empty(), "should detect error rate violation");
-    assert!(violations.iter().any(|v| matches!(v, Violation::ErrorRate { .. })));
+    assert!(violations
+        .iter()
+        .any(|v| matches!(v, Violation::ErrorRate { .. })));
 }
 
 #[test]
@@ -42,8 +44,11 @@ fn test_enforcer_p99_latency_violation() {
     let violations = ContractEnforcer::check(&contract, &metrics);
     // max_latency ≈ 200ms, p99 ≈ 180ms > 100ms limit
     assert!(
-        violations.iter().any(|v| matches!(v, Violation::P99Latency { .. })),
-        "should detect p99 violation: {:?}", violations
+        violations
+            .iter()
+            .any(|v| matches!(v, Violation::P99Latency { .. })),
+        "should detect p99 violation: {:?}",
+        violations
     );
 }
 
@@ -52,8 +57,7 @@ fn test_enforcer_p99_latency_violation() {
 #[tokio::test]
 async fn test_pre_check_rate_limits() {
     let evaluator = Evaluator::new();
-    let contract = ServiceContract::new("rl-test")
-        .qps(5); // only 5 req/sec
+    let contract = ServiceContract::new("rl-test").qps(5); // only 5 req/sec
 
     evaluator.register_contract(&contract);
 
@@ -88,8 +92,8 @@ async fn test_pre_check_circuit_breaker_trips() {
 #[tokio::test]
 async fn test_health_checker_tracks_state() {
     use async_trait::async_trait;
-    use harness::service::{Service, ServiceContext, Response, HealthStatus, HarnessError};
     use harness::evaluator::health::HealthChecker;
+    use harness::service::{HarnessError, HealthStatus, Response, Service, ServiceContext};
 
     struct AlwaysHealthy;
     #[async_trait]
@@ -97,12 +101,17 @@ async fn test_health_checker_tracks_state() {
         async fn handle(&self, _ctx: ServiceContext) -> Result<Response, HarnessError> {
             unimplemented!()
         }
-        async fn health(&self) -> HealthStatus { HealthStatus::Healthy }
+        async fn health(&self) -> HealthStatus {
+            HealthStatus::Healthy
+        }
     }
 
     let hc = Arc::new(HealthChecker::new(Duration::from_millis(50)));
     let registry = hc.registry();
-    registry.write().await.insert("test-svc".into(), Arc::new(AlwaysHealthy));
+    registry
+        .write()
+        .await
+        .insert("test-svc".into(), Arc::new(AlwaysHealthy));
 
     let hc_clone = hc.clone();
     let handle = tokio::spawn(async move { hc_clone.run().await });
@@ -155,18 +164,22 @@ async fn test_bus_rate_limit_rejects() {
     let registry = Arc::new(RwLock::new(HashMap::new()));
     let mut bus = ServiceBus::new(evaluator, registry);
 
-    let contract = ServiceContract::new("rl-bus")
-        .qps(2);
+    let contract = ServiceContract::new("rl-bus").qps(2);
     // Register a dummy service
     struct DummySvc;
     #[async_trait::async_trait]
     impl harness::service::Service for DummySvc {
-        async fn handle(&self, _ctx: harness::service::ServiceContext) -> Result<harness::service::Response, harness::service::HarnessError> {
+        async fn handle(
+            &self,
+            _ctx: harness::service::ServiceContext,
+        ) -> Result<harness::service::Response, harness::service::HarnessError> {
             let mut r = harness::service::Response::new("ok".into());
             *r.status_mut() = http::StatusCode::OK;
             Ok(r)
         }
-        async fn health(&self) -> harness::service::HealthStatus { harness::service::HealthStatus::Healthy }
+        async fn health(&self) -> harness::service::HealthStatus {
+            harness::service::HealthStatus::Healthy
+        }
     }
 
     bus.register(Arc::new(DummySvc), contract, "/rl").await;
@@ -180,4 +193,90 @@ async fn test_bus_rate_limit_rejects() {
     // 3rd should be rate limited
     let r3 = bus.dispatch("/rl").await;
     assert_eq!(r3.status(), 503);
+}
+
+#[tokio::test]
+async fn test_bus_uses_contract_request_timeout() {
+    use harness::bus::ServiceBus;
+    use std::collections::HashMap;
+    use tokio::sync::RwLock;
+
+    let evaluator = Arc::new(Evaluator::new());
+    let registry = Arc::new(RwLock::new(HashMap::new()));
+    let mut bus = ServiceBus::new(evaluator, registry);
+
+    struct SlowSvc;
+    #[async_trait::async_trait]
+    impl harness::service::Service for SlowSvc {
+        async fn handle(
+            &self,
+            _ctx: harness::service::ServiceContext,
+        ) -> Result<harness::service::Response, harness::service::HarnessError> {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(harness::service::Response::new("late".into()))
+        }
+
+        async fn health(&self) -> harness::service::HealthStatus {
+            harness::service::HealthStatus::Healthy
+        }
+    }
+
+    let contract = ServiceContract::new("timeout-bus")
+        .qps(100)
+        .request_timeout_ms(5);
+    bus.register(Arc::new(SlowSvc), contract, "/timeout").await;
+
+    let resp = bus.dispatch("/timeout").await;
+    assert_eq!(resp.status(), 504);
+}
+
+#[tokio::test]
+async fn test_bus_passes_http_request_context() {
+    use harness::bus::ServiceBus;
+    use std::collections::HashMap;
+    use tokio::sync::RwLock;
+
+    let evaluator = Arc::new(Evaluator::new());
+    let registry = Arc::new(RwLock::new(HashMap::new()));
+    let mut bus = ServiceBus::new(evaluator, registry);
+
+    struct EchoRequestSvc;
+    #[async_trait::async_trait]
+    impl harness::service::Service for EchoRequestSvc {
+        async fn handle(
+            &self,
+            ctx: harness::service::ServiceContext,
+        ) -> Result<harness::service::Response, harness::service::HarnessError> {
+            assert_eq!(ctx.method, http::Method::POST);
+            assert_eq!(ctx.path, "/echo");
+            assert_eq!(ctx.query.as_deref(), Some("name=codex"));
+            assert_eq!(ctx.headers.get("x-test").unwrap(), "yes");
+            assert_eq!(ctx.body, b"hello".to_vec());
+            Ok(harness::service::Response::new("ok".into()))
+        }
+
+        async fn health(&self) -> harness::service::HealthStatus {
+            harness::service::HealthStatus::Healthy
+        }
+    }
+
+    bus.register(
+        Arc::new(EchoRequestSvc),
+        ServiceContract::new("echo").qps(100),
+        "/echo",
+    )
+    .await;
+
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-test", http::HeaderValue::from_static("yes"));
+    let resp = bus
+        .dispatch_http(
+            http::Method::POST,
+            "/echo".to_string(),
+            Some("name=codex".to_string()),
+            headers,
+            b"hello".to_vec(),
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
 }

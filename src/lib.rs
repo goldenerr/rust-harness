@@ -49,25 +49,25 @@
 //! - `harness`: 主控结构体 —— 组装一切并启动服务
 
 // 声明所有子模块
+pub mod bus;
 pub mod config;
 pub mod contract;
-pub mod service;
-pub mod bus;
 pub mod evaluator;
 pub mod guard;
+pub mod service;
 pub mod telemetry;
 
 // 内部模块（不对外暴露）
 mod harness;
 
 // 对外暴露核心类型，让使用者可以直接 `use harness::*`
-pub use harness::Harness;
 pub use config::HarnessConfig;
 pub use contract::{
-    ServiceContract, CapacityContract, QualityContract, HealthContract,
-    ResilienceContract, CircuitConfig, RateLimitConfig, FailureAction,
+    CapacityContract, CircuitConfig, FailureAction, HealthContract, QualityContract,
+    RateLimitConfig, ResilienceContract, ServiceContract,
 };
-pub use service::{HealthStatus, HarnessError, Response, ServiceContext};
+pub use harness::Harness;
+pub use service::{HarnessError, HealthStatus, Response, ServiceContext};
 // Service trait 需要从 service 模块导入
 // #[async_trait] 需要单独添加依赖 `async-trait` crate
 pub use service::Service;

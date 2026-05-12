@@ -15,13 +15,14 @@
 //!
 //! 例如注册了 `/api` 和 `/api/v2`，请求 `/api/v2/users` 会匹配到 `/api/v2`。
 
+use crate::contract::ServiceContract;
+use crate::evaluator::Evaluator;
+use crate::service::{HealthStatus, Response, Service, ServiceContext};
+use http::{HeaderMap, Method};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::RwLock;
-use crate::contract::ServiceContract;
-use crate::service::{Service, ServiceContext, Response, HealthStatus};
-use crate::evaluator::Evaluator;
 
 /// 内部条目：一条路由注册记录
 /// 存储了路由前缀、服务实例和对应的契约
@@ -38,8 +39,8 @@ struct ServiceEntry {
 /// 简化了 `Response::new` + 设置状态码的流程
 fn build_response(status: u16, body: String) -> Response {
     let mut resp = Response::new(body);
-    *resp.status_mut() = http::StatusCode::from_u16(status)
-        .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
+    *resp.status_mut() =
+        http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
     resp
 }
 
@@ -142,6 +143,25 @@ impl ServiceBus {
     /// - 504：超时（deadline 已过或 handler 超时）
     /// - 500：handler 返回了错误
     pub async fn dispatch(&self, path: &str) -> Response {
+        self.dispatch_http(
+            Method::GET,
+            path.to_string(),
+            None,
+            HeaderMap::new(),
+            Vec::new(),
+        )
+        .await
+    }
+
+    /// 调度一个包含完整 HTTP 请求信息的请求。
+    pub async fn dispatch_http(
+        &self,
+        method: Method,
+        path: String,
+        query: Option<String>,
+        headers: HeaderMap,
+        body: Vec<u8>,
+    ) -> Response {
         // 1️⃣ 路由匹配：最长前缀匹配
         // 例：注册了 "/api" 和 "/api/v2"，请求 "/api/v2/users" → 匹配 "/api/v2"
         let Some(entry) = self
@@ -156,23 +176,27 @@ impl ServiceBus {
         // 2️⃣ 创建请求上下文，生成唯一追踪 ID
         let trace_id = uuid::Uuid::new_v4().to_string();
         let req_id = uuid::Uuid::new_v4().to_string();
-        // deadline 设为 30 秒后（这是一个简单粗暴的默认值，未来可从 contract 中读取）
-        let deadline = Instant::now() + std::time::Duration::from_secs(30);
-        let ctx = ServiceContext::new(trace_id, req_id, entry.contract.name, deadline);
+        let deadline = Instant::now()
+            + std::time::Duration::from_millis(entry.contract.quality.request_timeout_ms);
+        let ctx = ServiceContext::new(trace_id, req_id, entry.contract.name, deadline)
+            .with_request(method, path, query, headers, body);
         let start = Instant::now();
 
         // 3️⃣ 守卫链：限流 → 熔断 → 背压
         // pre_check 按顺序检查三个守卫，任何一个拒绝就返回对应的 EvaluatorAction
-        if let Err(action) = self.evaluator.pre_check(&entry.contract).await {
-            tracing::warn!(service = entry.contract.name, ?action, "pre_check rejected");
-            let body = match action {
-                crate::evaluator::EvaluatorAction::RateLimit => "rate limited",
-                crate::evaluator::EvaluatorAction::CircuitBreak => "circuit open",
-                crate::evaluator::EvaluatorAction::Backpressure => "overloaded",
-                _ => "service unavailable",
-            };
-            return build_response(503, body.into());
-        }
+        let _permit = match self.evaluator.pre_check(&entry.contract).await {
+            Ok(permit) => permit,
+            Err(action) => {
+                tracing::warn!(service = entry.contract.name, ?action, "pre_check rejected");
+                let body = match action {
+                    crate::evaluator::EvaluatorAction::RateLimit => "rate limited",
+                    crate::evaluator::EvaluatorAction::CircuitBreak => "circuit open",
+                    crate::evaluator::EvaluatorAction::Backpressure => "overloaded",
+                    _ => "service unavailable",
+                };
+                return build_response(503, body.into());
+            }
+        };
 
         // 4️⃣ Deadline 检查：如果创建上下文后系统已经过了 30 秒（极端情况）
         if ctx.deadline <= Instant::now() {
@@ -199,14 +223,12 @@ impl ServiceBus {
             }
             // ❌ 业务错误：handler 返回了 Err
             Ok(Err(_)) => {
-                self.evaluator
-                    .post_check(&entry.contract, duration, true);
+                self.evaluator.post_check(&entry.contract, duration, true);
                 build_response(500, "internal error".into())
             }
             // ⏰ 超时：handler 没在 deadline 前返回
             Err(_) => {
-                self.evaluator
-                    .post_check(&entry.contract, duration, true);
+                self.evaluator.post_check(&entry.contract, duration, true);
                 build_response(504, "timeout".into())
             }
         }
@@ -220,7 +242,10 @@ impl ServiceBus {
     pub async fn health_snapshot(&self) -> Vec<(String, HealthStatus)> {
         let mut snap = Vec::new();
         for entry in &self.entries {
-            snap.push((entry.contract.name.to_string(), entry.service.health().await));
+            snap.push((
+                entry.contract.name.to_string(),
+                entry.service.health().await,
+            ));
         }
         snap
     }

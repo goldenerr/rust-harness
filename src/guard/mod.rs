@@ -14,9 +14,9 @@
 //! 前三道防线会在每个请求经过 ServiceBus 时自动调用（通过 `Evaluator.pre_check()`）。
 //! 后三道防线是预留的，用于更高级的部署场景。
 
-pub mod rate_limit;
-pub mod circuit_breaker;
 pub mod backpressure;
-pub mod panic_isolate;
+pub mod circuit_breaker;
 pub mod crash_loop;
 pub mod graceful_shutdown;
+pub mod panic_isolate;
+pub mod rate_limit;

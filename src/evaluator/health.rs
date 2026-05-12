@@ -23,12 +23,12 @@
 //! 防抖阈值（healthy_threshold / unhealthy_threshold）定义在 ServiceContract 中，
 //! 留给未来版本实现。
 
+use crate::service::{HealthStatus, Service};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
 use tokio::time;
-use crate::service::{Service, HealthStatus};
 
 /// 简化的健康状态（三态）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -38,9 +38,9 @@
 //! 熔断器在检测到连续失败后**快速失败**（fail fast），
 //! 阻止级联故障，保护你的服务。
 
+use crate::contract::CircuitConfig;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::time::Instant;
-use crate::contract::CircuitConfig;
 
 /// 熔断器的三种状态
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,8 +166,7 @@ impl CircuitBreaker {
         // 更新最后失败时间
         *self.last_failure.lock().unwrap() = Instant::now();
         if count >= self.config.failure_threshold as u64 {
-            self.state
-                .store(CircuitState::Open as u8, Ordering::SeqCst);
+            self.state.store(CircuitState::Open as u8, Ordering::SeqCst);
         }
     }
 

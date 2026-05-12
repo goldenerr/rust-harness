@@ -16,8 +16,8 @@
 //!
 //! 保留此模块以便将来在非 Tokio 或特殊场景使用。
 
-use std::panic::{self, AssertUnwindSafe};
 use std::future::Future;
+use std::panic::{self, AssertUnwindSafe};
 
 /// 异步恐慌隔离包装器
 ///

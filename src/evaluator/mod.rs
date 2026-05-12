@@ -28,19 +28,19 @@
 //!
 //! 每个服务的守卫是**独立的**——一个服务的限流不影响另一个。
 
+pub mod enforcer;
 pub mod health;
 pub mod metrics;
 pub mod trace;
-pub mod enforcer;
 
-use std::sync::{Arc, Mutex, RwLock};
 use dashmap::DashMap;
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::contract::ServiceContract;
 use crate::evaluator::metrics::MetricsCollector;
-use crate::guard::rate_limit::TokenBucket;
+use crate::guard::backpressure::{BackpressureError, BackpressureGuard, BackpressurePermit};
 use crate::guard::circuit_breaker::CircuitBreaker;
-use crate::guard::backpressure::BackpressureGuard;
+use crate::guard::rate_limit::TokenBucket;
 
 /// 评估器的动作 —— 决定对请求做什么
 ///
@@ -65,6 +65,28 @@ pub enum EvaluatorAction {
     Restart = 6,
     /// 崩溃循环停止 —— 不再重启，防止无限循环
     CrashLoopStop = 7,
+}
+
+/// 请求通过守卫链后需要持有的资源。
+///
+/// 当前只包含背压许可证；当它被 drop 时，并发槽位自动释放。
+#[derive(Debug)]
+pub struct PreCheckPermit {
+    _backpressure: Option<BackpressurePermit>,
+}
+
+impl PreCheckPermit {
+    fn new(backpressure: Option<BackpressurePermit>) -> Self {
+        Self {
+            _backpressure: backpressure,
+        }
+    }
+}
+
+impl PartialEq for PreCheckPermit {
+    fn eq(&self, _other: &Self) -> bool {
+        false
+    }
 }
 
 /// 评估器：运行时守卫和指标中心
@@ -139,13 +161,10 @@ impl Evaluator {
             )),
         );
 
-        // 创建背压守卫：并发上限 = max_concurrency，获取超时 = 1 秒
+        // 创建背压守卫：并发上限 = max_concurrency，获取超时 = 0（快速失败）
         self.backpressure_guards.insert(
             name,
-            Arc::new(BackpressureGuard::new(
-                contract.capacity.max_concurrency,
-                1000, // acquire timeout 1s
-            )),
+            Arc::new(BackpressureGuard::new(contract.capacity.max_concurrency, 0)),
         );
     }
 
@@ -170,7 +189,7 @@ impl Evaluator {
     pub async fn pre_check(
         &self,
         contract: &ServiceContract,
-    ) -> Result<(), EvaluatorAction> {
+    ) -> Result<PreCheckPermit, EvaluatorAction> {
         // 1️⃣ 限流检查（令牌桶）
         // 注意：这里用 `get` 而非 `entry`，因为守卫在 register_contract 时已创建
         if let Some(bucket) = self.rate_limiters.get(contract.name) {
@@ -191,16 +210,19 @@ impl Evaluator {
         }
 
         // 3️⃣ 背压检查（并发上限）
-        if let Some(bp) = self.backpressure_guards.get(contract.name) {
-            // 当前实现：简单检查是否有可用许可证
-            // 如果 available() == 0，立即拒绝（快速失败）
-            if bp.available() == 0 {
-                tracing::warn!(service = contract.name, "backpressure");
-                return Err(EvaluatorAction::Backpressure);
+        let backpressure = if let Some(bp) = self.backpressure_guards.get(contract.name) {
+            match bp.acquire().await {
+                Ok(permit) => Some(permit),
+                Err(BackpressureError::Timeout | BackpressureError::Closed) => {
+                    tracing::warn!(service = contract.name, "backpressure");
+                    return Err(EvaluatorAction::Backpressure);
+                }
             }
-        }
+        } else {
+            None
+        };
 
-        Ok(())
+        Ok(PreCheckPermit::new(backpressure))
     }
 
     /// 请求后处理：记录指标 + 更新熔断器状态

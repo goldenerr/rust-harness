@@ -16,5 +16,5 @@
 //! - 一个 API 同时输出日志和 OTLP 追踪
 
 pub mod logging;
-pub mod tracing;
 pub mod metrics;
+pub mod tracing;

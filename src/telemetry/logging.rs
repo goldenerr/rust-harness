@@ -11,7 +11,7 @@
 //! 设置 `info` 时会过滤掉 debug 和 trace 日志。
 //! 设置 `warn` 时只输出 warn 和 error。
 
-pub use tracing_subscriber::{fmt, EnvFilter, layer::SubscriberExt};
+pub use tracing_subscriber::{fmt, layer::SubscriberExt, EnvFilter};
 
 /// 初始化日志系统
 ///

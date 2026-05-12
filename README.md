@@ -4,7 +4,7 @@
 > 三层 Agent 架构，映射到 Rust 类型系统，一行注册、一行启动。
 
 **项目地址**: `github.com/goldenerr/harness`
-**测试状态**: 22/22 全部通过
+**测试状态**: 25/25 全部通过
 **吞吐量**: 单线程 87k–123k req/s（守卫开销 < 0.01ms/req）
 
 ---
@@ -23,7 +23,7 @@
   - [4.6 Prometheus + Grafana 监控](#46-prometheus--grafana-监控)
   - [4.7 Docker 部署](#47-docker-部署)
 - [5. API 参考](#5-api-参考)
-- [6. 五道防线详解](#6-五道防线详解)
+- [6. 防线详解](#6-防线详解)
 - [7. 配置字段说明](#7-配置字段说明)
 - [8. 陷阱与常见问题](#8-陷阱与常见问题)
 - [9. 性能基准](#9-性能基准)
@@ -57,6 +57,12 @@
   • Prometheus:        暴露 :9090/metrics 端点
   • OTLP Tracing:      可选，追踪导出到 Jaeger/Tempo
 ```
+
+### 当前实现状态
+
+已接入请求链路：最长前缀路由、请求上下文、限流、熔断、背压、handler 超时、指标、健康检查、契约检查、优雅关闭。
+
+已提供但未接入主链路：PanicIsolate、CrashLoopDetector、FailureAction 的自动降级/重启动作。
 
 ### 三层 Agent 映射
 
@@ -732,7 +738,7 @@ docker logs harness | grep "health\|degraded\|unhealthy"
 | `HarnessConfig` | `src/config.rs` | 全局配置：服务名、端口、OTLP 等 |
 | `ServiceContract` | `src/contract.rs` | SLA 契约：QPS/P99/错误率/熔断 |
 | `Service` trait | `src/service.rs` | 业务接口：实现 `handle()` + `health()` |
-| `ServiceContext` | `src/service.rs` | 请求上下文：trace_id、deadline |
+| `ServiceContext` | `src/service.rs` | 请求上下文：trace_id、deadline、method/path/query/headers/body |
 | `ServiceBus` | `src/bus.rs` | 请求调度：路由 + 守卫 + 超时 + 分发 |
 | `Evaluator` | `src/evaluator/mod.rs` | 运行时评估：限流/熔断/背压/指标 |
 | `MetricsCollector` | `src/evaluator/metrics.rs` | 指标收集：请求数/错误率/P99 延迟 |
@@ -746,13 +752,19 @@ docker logs harness | grep "health\|degraded\|unhealthy"
 ServiceContract::new("my-svc")        // 默认: 1000 QPS, 100ms P99
     .qps(5000)                        // 设置 QPS
     .p99(50)                          // 设置 P99 延迟目标 (ms)
+    .request_timeout_ms(500)          // 设置单次请求超时
     .on_failure(FailureAction::Degrade)  // 失败后降级
 
 // 方式 2: 结构体字面量
 ServiceContract {
     name: "my-svc",
     capacity: CapacityContract { max_qps: 5000, max_concurrency: 100 },
-    quality: QualityContract { p99_latency_ms: 50, error_rate_pct: 1.0, max_memory_mb: 128 },
+    quality: QualityContract {
+        p99_latency_ms: 50,
+        error_rate_pct: 1.0,
+        max_memory_mb: 128,
+        request_timeout_ms: 500,
+    },
     health: HealthContract { interval_secs: 10, timeout_ms: 1000, healthy_threshold: 2, unhealthy_threshold: 3 },
     resilience: ResilienceContract {
         circuit_breaker: CircuitConfig { failure_threshold: 5, success_threshold: 2, timeout_secs: 30 },
@@ -790,7 +802,7 @@ return Err(HarnessError::ServiceError {
 
 ---
 
-## 6. 五道防线详解
+## 6. 防线详解
 
 ```
 RateLimit → Backpressure → CircuitBreak → Degrade → Restart → CrashLoopStop
@@ -835,7 +847,7 @@ Closed ──(失败 N 次)──> Open ──(等待 timeout 秒)──> HalfOp
 
 ### 6.3 背压（Backpressure）—— 信号量
 
-限制同时处理的最大并发请求数。超过则快速拒绝（503），而不是排队等待。
+限制同时处理的最大并发请求数。每个通过守卫链的请求会持有一个信号量许可证，直到 `Service.handle()` 完成或超时后释放。超过并发上限则快速拒绝（503），而不是排队等待。
 
 **配置**: `capacity.max_concurrency`（默认 100）。
 
@@ -849,7 +861,7 @@ Closed ──(失败 N 次)──> Open ──(等待 timeout 秒)──> HalfOp
 
 ### 6.6 优雅关闭（GracefulShutdown）
 
-⚠️ **未启用**。Axum 自带的 `with_graceful_shutdown` 已提供基础支持。
+收到 Ctrl+C 后停止接受新请求，取消后台健康检查和契约检查任务，并在 `graceful_timeout_secs` 宽限期内等待 HTTP server 完成关闭。
 
 ---
 
@@ -866,6 +878,15 @@ Closed ──(失败 N 次)──> Open ──(等待 timeout 秒)──> HalfOp
 | `graceful_timeout_secs` | `u64` | `30` | 优雅关闭宽限期（秒） |
 | `crash_loop_window_secs` | `u64` | `60` | 崩溃检测窗口（秒） |
 | `crash_loop_max_restarts` | `u32` | `5` | 窗口内最大重启次数 |
+
+### QualityContract
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `p99_latency_ms` | `u64` | `100` | P99 延迟目标（毫秒） |
+| `error_rate_pct` | `f64` | `1.0` | 错误率上限百分比 |
+| `max_memory_mb` | `u64` | `128` | 最大内存，当前未强制执行 |
+| `request_timeout_ms` | `u64` | `30000` | 单次 handler 处理超时 |
 
 ### CircuitConfig
 

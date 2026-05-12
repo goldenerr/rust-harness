@@ -3,15 +3,16 @@
 //! Tests three scenarios:
 //! 1. Rate limit: service with qps=10, fire 50 concurrent → expect ~10 accepted, ~40 rejected
 //! 2. Circuit breaker: service with low failure threshold, all requests fail → breaker opens
-//! 3. Throughput: service with high qps, measure latency distribution
-use std::sync::Arc;
+//! 3. Backpressure: service with max_concurrency=2, fire 20 concurrent → expect excess rejected
+//! 4. Throughput: service with high qps, measure latency distribution
+use async_trait::async_trait;
+use harness::bus::ServiceBus;
+use harness::evaluator::*;
+use harness::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
-use async_trait::async_trait;
-use harness::*;
-use harness::evaluator::*;
-use harness::bus::ServiceBus;
 
 // ━━━ Test services ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -23,16 +24,23 @@ impl Service for OkService {
         *r.status_mut() = http::StatusCode::OK;
         Ok(r)
     }
-    async fn health(&self) -> HealthStatus { HealthStatus::Healthy }
+    async fn health(&self) -> HealthStatus {
+        HealthStatus::Healthy
+    }
 }
 
 struct FailService;
 #[async_trait]
 impl Service for FailService {
     async fn handle(&self, _ctx: ServiceContext) -> Result<Response, HarnessError> {
-        Err(HarnessError::ServiceError { status: 500, message: "fail".into() })
+        Err(HarnessError::ServiceError {
+            status: 500,
+            message: "fail".into(),
+        })
     }
-    async fn health(&self) -> HealthStatus { HealthStatus::Healthy }
+    async fn health(&self) -> HealthStatus {
+        HealthStatus::Healthy
+    }
 }
 
 struct SlowService;
@@ -44,7 +52,9 @@ impl Service for SlowService {
         *r.status_mut() = http::StatusCode::OK;
         Ok(r)
     }
-    async fn health(&self) -> HealthStatus { HealthStatus::Healthy }
+    async fn health(&self) -> HealthStatus {
+        HealthStatus::Healthy
+    }
 }
 
 // ━━━ Helpers ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -74,7 +84,10 @@ async fn fire_concurrent(bus: Arc<ServiceBus>, path: &str, count: usize) -> Vec<
         statuses.push(h.await.unwrap());
     }
     let elapsed = start.elapsed();
-    println!("  {count} requests in {elapsed:.2?} ({:.0} req/s)", count as f64 / elapsed.as_secs_f64());
+    println!(
+        "  {count} requests in {elapsed:.2?} ({:.0} req/s)",
+        count as f64 / elapsed.as_secs_f64()
+    );
     statuses
 }
 
@@ -95,7 +108,10 @@ async fn stress_rate_limit() {
     let rejected = statuses.iter().filter(|&&s| s == 503).count();
 
     println!("  accepted={accepted}, rejected={rejected}");
-    assert!(accepted <= 15, "should limit to ~10 (+ buffer), got {accepted}");
+    assert!(
+        accepted <= 15,
+        "should limit to ~10 (+ buffer), got {accepted}"
+    );
     assert!(rejected > 30, "should reject most excess, got {rejected}");
 }
 
@@ -128,6 +144,30 @@ async fn stress_circuit_breaker_trip() {
 // ━━━ Test 3: Throughput benchmark ━━━━━━━━━━━━━━━━━━━━━━
 
 #[tokio::test]
+async fn stress_backpressure() {
+    let evaluator = make_evaluator();
+    let mut contract = ServiceContract::new("bp-stress").qps(1000);
+    contract.capacity.max_concurrency = 2;
+
+    let mut bus = make_bus(evaluator.clone());
+    bus.register(Arc::new(SlowService), contract, "/bp").await;
+    let bus = Arc::new(bus);
+
+    let statuses = fire_concurrent(bus, "/bp", 20).await;
+    let accepted = statuses.iter().filter(|&&s| s == 200).count();
+    let rejected = statuses.iter().filter(|&&s| s == 503).count();
+
+    println!("  accepted={accepted}, rejected={rejected}");
+    assert_eq!(accepted, 2, "only max_concurrency requests should run");
+    assert_eq!(
+        rejected, 18,
+        "excess concurrent requests should be rejected"
+    );
+}
+
+// ━━━ Test 4: Throughput benchmark ━━━━━━━━━━━━━━━━━━━━━━
+
+#[tokio::test]
 async fn stress_throughput() {
     let evaluator = make_evaluator();
     let contract = ServiceContract::new("tp-stress").qps(10000);
@@ -145,7 +185,7 @@ async fn stress_throughput() {
     assert_eq!(accepted, 1000, "all should pass with qps=10000");
 }
 
-// ━━━ Test 4: Mixed workload (50% ok, 50% fail) ━━━━━━━━
+// ━━━ Test 5: Mixed workload (50% ok, 50% fail) ━━━━━━━━
 
 #[tokio::test]
 async fn stress_mixed_workload() {
@@ -168,5 +208,8 @@ async fn stress_mixed_workload() {
     // Check metrics
     let error_rate = evaluator.metrics.error_rate("mixed-stress");
     println!("  error_rate={:.4}", error_rate);
-    assert!(error_rate < 0.1, "error rate should be low, got {error_rate}");
+    assert!(
+        error_rate < 0.1,
+        "error rate should be low, got {error_rate}"
+    );
 }

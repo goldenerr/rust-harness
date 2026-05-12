@@ -1,6 +1,6 @@
-use harness::guard::rate_limit::TokenBucket;
-use harness::guard::circuit_breaker::{CircuitBreaker, CircuitState};
 use harness::contract::CircuitConfig;
+use harness::guard::circuit_breaker::{CircuitBreaker, CircuitState};
+use harness::guard::rate_limit::TokenBucket;
 
 #[test]
 fn test_token_bucket_acquire_and_exhaust() {
@@ -14,7 +14,9 @@ fn test_token_bucket_acquire_and_exhaust() {
 #[test]
 fn test_token_bucket_refill() {
     let mut bucket = TokenBucket::new(10, 100.0);
-    for _ in 0..10 { bucket.try_acquire(); }
+    for _ in 0..10 {
+        bucket.try_acquire();
+    }
     assert!(!bucket.try_acquire());
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert!(bucket.try_acquire());
@@ -22,7 +24,11 @@ fn test_token_bucket_refill() {
 
 #[test]
 fn test_circuit_breaker_trips_after_failures() {
-    let config = CircuitConfig { failure_threshold: 3, success_threshold: 2, timeout_secs: 1 };
+    let config = CircuitConfig {
+        failure_threshold: 3,
+        success_threshold: 2,
+        timeout_secs: 1,
+    };
     let cb = CircuitBreaker::new(config);
     assert!(cb.allow_request());
     cb.record_failure();
@@ -34,7 +40,11 @@ fn test_circuit_breaker_trips_after_failures() {
 
 #[test]
 fn test_circuit_breaker_half_open_transition() {
-    let config = CircuitConfig { failure_threshold: 2, success_threshold: 2, timeout_secs: 60 };
+    let config = CircuitConfig {
+        failure_threshold: 2,
+        success_threshold: 2,
+        timeout_secs: 60,
+    };
     let cb = CircuitBreaker::new(config);
     cb.record_failure();
     cb.record_failure(); // trips to Open

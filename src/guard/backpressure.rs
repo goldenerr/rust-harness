@@ -29,7 +29,7 @@
 //! - 请求4 => 没有许可证 => HTTP 503
 
 use std::sync::Arc;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 /// 背压守卫
 ///
@@ -47,8 +47,9 @@ pub struct BackpressureGuard {
 ///
 /// 当此结构体被 drop 时，自动释放信号量许可证。
 /// 你不需要手动管理——请求处理完毕、此值离开作用域时自动释放。
-pub struct BackpressurePermit<'a> {
-    _permit: tokio::sync::SemaphorePermit<'a>,
+#[derive(Debug)]
+pub struct BackpressurePermit {
+    _permit: OwnedSemaphorePermit,
 }
 
 /// 背压错误类型
@@ -83,8 +84,16 @@ impl BackpressureGuard {
     ///
     /// ⚠️ 注意：当前版本中，Evaluator 使用 `available()` 检查而非 `acquire()`，
     /// 所以 `acquire()` 方法用于未来更精细的控制。
-    pub async fn acquire(&self) -> Result<BackpressurePermit<'_>, BackpressureError> {
-        match tokio::time::timeout(self.timeout, self.semaphore.acquire()).await {
+    pub async fn acquire(&self) -> Result<BackpressurePermit, BackpressureError> {
+        if self.timeout.is_zero() {
+            return match self.semaphore.clone().try_acquire_owned() {
+                Ok(permit) => Ok(BackpressurePermit { _permit: permit }),
+                Err(TryAcquireError::NoPermits) => Err(BackpressureError::Timeout),
+                Err(TryAcquireError::Closed) => Err(BackpressureError::Closed),
+            };
+        }
+
+        match tokio::time::timeout(self.timeout, self.semaphore.clone().acquire_owned()).await {
             Ok(Ok(permit)) => Ok(BackpressurePermit { _permit: permit }),
             Ok(Err(_)) => Err(BackpressureError::Closed),
             Err(_) => Err(BackpressureError::Timeout),

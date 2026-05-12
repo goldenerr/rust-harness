@@ -18,18 +18,20 @@
 //! | ContractEnforcer  | 30 秒 | 检查指标是否违反契约，记录 WARN/ERROR 日志 |
 //! | Axum HTTP Server  | —     | 处理 HTTP 请求，路由到 ServiceBus          |
 
-use std::sync::Arc;
-use std::net::SocketAddr;
-use std::time::Duration;
-use axum::{Router, routing::any, extract::Path};
+use crate::bus::ServiceBus;
 use crate::config::HarnessConfig;
 use crate::contract::ServiceContract;
-use crate::service::Service;
-use crate::bus::ServiceBus;
-use crate::evaluator::Evaluator;
-use crate::evaluator::health::HealthChecker;
 use crate::evaluator::enforcer::ContractEnforcer;
+use crate::evaluator::health::HealthChecker;
+use crate::evaluator::Evaluator;
+use crate::service::Service;
 use crate::telemetry;
+use axum::{routing::any, Router};
+use std::future::IntoFuture;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 /// 服务框架主控结构体
 ///
@@ -43,6 +45,8 @@ use crate::telemetry;
 ///     .await;
 /// ```
 pub struct Harness {
+    /// 全局配置
+    config: HarnessConfig,
     /// 服务总线（路由 + 调度）
     bus: ServiceBus,
     /// 评估器（守卫链 + 指标），保留引用以防被 drop
@@ -74,6 +78,7 @@ impl Harness {
         let bus = ServiceBus::new(evaluator.clone(), health_registry);
 
         Self {
+            config,
             bus,
             evaluator,
             health_checker,
@@ -128,22 +133,32 @@ impl Harness {
     /// 收到 Ctrl+C 后，服务器会停止接受新请求，等待正在处理的请求完成。
     /// 超时时间由 `HarnessConfig.graceful_timeout_secs` 控制（默认 30 秒）。
     pub async fn serve(self, addr: &str) {
+        let graceful_timeout = Duration::from_secs(self.config.graceful_timeout_secs);
+        let shutdown = CancellationToken::new();
         let bus = Arc::new(self.bus);
         let health_checker = self.health_checker;
         let evaluator = self.evaluator;
 
         // 🔄 后台任务 1：健康检查循环（每 10 秒）
         // 这是一个独立的 tokio task，会一直运行直到程序退出
+        let health_shutdown = shutdown.clone();
         tokio::spawn(async move {
-            health_checker.run().await;
+            tokio::select! {
+                _ = health_checker.run() => {}
+                _ = health_shutdown.cancelled() => {}
+            }
         });
 
         // 🔄 后台任务 2：契约执行循环（每 30 秒）
         // 遍历所有注册的契约，检查指标是否违反承诺
+        let enforcer_shutdown = shutdown.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(30));
             loop {
-                tick.tick().await; // 每 30 秒触发一次
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = enforcer_shutdown.cancelled() => break,
+                }
                 let contracts = evaluator.contracts_snapshot();
                 for contract in &contracts {
                     // 检查此契约的指标是否违反承诺
@@ -175,11 +190,27 @@ impl Harness {
             "/{*path}",
             any({
                 let bus = bus.clone();
-                move |Path(path): Path<String>| {
+                move |request: axum::extract::Request| {
                     let bus = bus.clone();
                     async move {
+                        let (parts, body) = request.into_parts();
+                        let body = match axum::body::to_bytes(body, usize::MAX).await {
+                            Ok(bytes) => bytes.to_vec(),
+                            Err(_) => {
+                                let mut resp = axum::response::Response::new(
+                                    axum::body::Body::from("invalid request body"),
+                                );
+                                *resp.status_mut() = http::StatusCode::BAD_REQUEST;
+                                return resp;
+                            }
+                        };
+                        let path = parts.uri.path().to_string();
+                        let query = parts.uri.query().map(str::to_string);
+
                         // 调用 ServiceBus 的 dispatch 方法
-                        let resp = bus.dispatch(&format!("/{}", path)).await;
+                        let resp = bus
+                            .dispatch_http(parts.method, path, query, parts.headers, body)
+                            .await;
                         // 将 http::Response<String> 转换为 axum::Response
                         let (parts, body_str) = resp.into_parts();
                         axum::response::Response::from_parts(
@@ -196,13 +227,26 @@ impl Harness {
 
         // 绑定端口并启动服务器
         let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                // 等待 Ctrl+C 信号
-                let _ = tokio::signal::ctrl_c().await;
+        let server = axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown.clone().cancelled_owned())
+            .into_future();
+        tokio::pin!(server);
+
+        tokio::select! {
+            result = &mut server => {
+                result.unwrap();
+            }
+            _ = tokio::signal::ctrl_c() => {
                 tracing::info!("shutting down...");
-            })
-            .await
-            .unwrap();
+                shutdown.cancel();
+                match tokio::time::timeout(graceful_timeout, &mut server).await {
+                    Ok(result) => result.unwrap(),
+                    Err(_) => tracing::warn!(
+                        timeout_secs = graceful_timeout.as_secs(),
+                        "graceful shutdown timed out"
+                    ),
+                }
+            }
+        }
     }
 }

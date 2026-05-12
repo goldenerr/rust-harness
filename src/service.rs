@@ -53,7 +53,10 @@ pub enum HarnessError {
     /// 服务处理函数 panic 了
     /// `service`: panic 的服务名称
     /// `message`: panic 信息
-    ServicePanic { service: &'static str, message: String },
+    ServicePanic {
+        service: &'static str,
+        message: String,
+    },
 }
 
 /// 每个请求的上下文信息
@@ -73,6 +76,21 @@ pub struct ServiceContext {
     /// 截止时间 — 如果 `Instant::now() > deadline`，说明请求已超时
     /// ServiceBus 会在调用前检查，超时的请求会被直接拒绝（HTTP 504）
     pub deadline: Instant,
+
+    /// HTTP 方法
+    pub method: http::Method,
+
+    /// HTTP 请求路径
+    pub path: String,
+
+    /// URL query 字符串，不包含 `?`
+    pub query: Option<String>,
+
+    /// HTTP 请求头
+    pub headers: http::HeaderMap,
+
+    /// HTTP 请求体原始字节
+    pub body: Vec<u8>,
 }
 
 impl ServiceContext {
@@ -91,7 +109,29 @@ impl ServiceContext {
             req_id,
             service_name,
             deadline,
+            method: http::Method::GET,
+            path: String::new(),
+            query: None,
+            headers: http::HeaderMap::new(),
+            body: Vec::new(),
         }
+    }
+
+    /// 附加 HTTP 请求信息。
+    pub fn with_request(
+        mut self,
+        method: http::Method,
+        path: String,
+        query: Option<String>,
+        headers: http::HeaderMap,
+        body: Vec<u8>,
+    ) -> Self {
+        self.method = method;
+        self.path = path;
+        self.query = query;
+        self.headers = headers;
+        self.body = body;
+        self
     }
 }
 
