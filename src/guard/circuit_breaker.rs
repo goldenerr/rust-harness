@@ -124,7 +124,7 @@ impl CircuitBreaker {
                 if elapsed >= self.config.timeout_secs {
                     // 冷却时间已过，转为 HalfOpen 开始试探
                     self.state
-                        .store(CircuitState::HalfOpen as u8, Ordering::SeqCst);
+                        .store(CircuitState::HalfOpen as u8, Ordering::Release);
                     true
                 } else {
                     // 还在冷却中，拒绝请求
@@ -144,14 +144,14 @@ impl CircuitBreaker {
     /// Closed 状态下调用此方法无效果。
     pub fn record_success(&self) {
         if matches!(self.load_state(), CircuitState::HalfOpen) {
-            let count = self.success_count.fetch_add(1, Ordering::SeqCst) + 1;
+            let count = self.success_count.fetch_add(1, Ordering::Relaxed) + 1;
             if count >= self.config.success_threshold as u64 {
                 // 连续成功次数达标，恢复健康
                 self.state
-                    .store(CircuitState::Closed as u8, Ordering::SeqCst);
+                    .store(CircuitState::Closed as u8, Ordering::Release);
                 // 重置所有计数器
-                self.failure_count.store(0, Ordering::SeqCst);
-                self.success_count.store(0, Ordering::SeqCst);
+                self.failure_count.store(0, Ordering::Relaxed);
+                self.success_count.store(0, Ordering::Relaxed);
             }
         }
     }
@@ -162,11 +162,11 @@ impl CircuitBreaker {
     /// - HalfOpen 状态：一次失败就回到 Open（保守策略）
     /// - 同时记录失败时间（用于 Open→HalfOpen 的冷却计时）
     pub fn record_failure(&self) {
-        let count = self.failure_count.fetch_add(1, Ordering::SeqCst) + 1;
+        let count = self.failure_count.fetch_add(1, Ordering::Relaxed) + 1;
         // 更新最后失败时间
         *self.last_failure.lock().unwrap() = Instant::now();
         if count >= self.config.failure_threshold as u64 {
-            self.state.store(CircuitState::Open as u8, Ordering::SeqCst);
+            self.state.store(CircuitState::Open as u8, Ordering::Release);
         }
     }
 
@@ -177,7 +177,7 @@ impl CircuitBreaker {
 
     /// 将 AtomicU8 解码为 CircuitState 枚举
     fn load_state(&self) -> CircuitState {
-        match self.state.load(Ordering::SeqCst) {
+        match self.state.load(Ordering::Acquire) {
             0 => CircuitState::Closed,
             1 => CircuitState::Open,
             2 => CircuitState::HalfOpen,

@@ -188,36 +188,33 @@ impl Harness {
         // `/{*path}` 通配符捕获所有路径，交给闭包处理
         let app = Router::new().route(
             "/{*path}",
-            any({
+            any(move |request: axum::extract::Request| {
                 let bus = bus.clone();
-                move |request: axum::extract::Request| {
-                    let bus = bus.clone();
-                    async move {
-                        let (parts, body) = request.into_parts();
-                        let body = match axum::body::to_bytes(body, usize::MAX).await {
-                            Ok(bytes) => bytes.to_vec(),
-                            Err(_) => {
-                                let mut resp = axum::response::Response::new(
-                                    axum::body::Body::from("invalid request body"),
-                                );
-                                *resp.status_mut() = http::StatusCode::BAD_REQUEST;
-                                return resp;
-                            }
-                        };
-                        let path = parts.uri.path().to_string();
-                        let query = parts.uri.query().map(str::to_string);
+                async move {
+                    let (parts, body) = request.into_parts();
+                    let body = match axum::body::to_bytes(body, 10 * 1024 * 1024).await {
+                        Ok(bytes) => bytes.to_vec(),
+                        Err(_) => {
+                            let mut resp = axum::response::Response::new(
+                                axum::body::Body::from("invalid request body"),
+                            );
+                            *resp.status_mut() = http::StatusCode::BAD_REQUEST;
+                            return resp;
+                        }
+                    };
+                    let path = parts.uri.path().to_string();
+                    let query = parts.uri.query().map(str::to_string);
 
-                        // 调用 ServiceBus 的 dispatch 方法
-                        let resp = bus
-                            .dispatch_http(parts.method, path, query, parts.headers, body)
-                            .await;
-                        // 将 http::Response<String> 转换为 axum::Response
-                        let (parts, body_str) = resp.into_parts();
-                        axum::response::Response::from_parts(
-                            parts,
-                            axum::body::Body::from(body_str),
-                        )
-                    }
+                    // 调用 ServiceBus 的 dispatch 方法
+                    let resp = bus
+                        .dispatch_http(parts.method, path, query, parts.headers, body)
+                        .await;
+                    // 将 http::Response<String> 转换为 axum::Response
+                    let (parts, body_str) = resp.into_parts();
+                    axum::response::Response::from_parts(
+                        parts,
+                        axum::body::Body::from(body_str),
+                    )
                 }
             }),
         );

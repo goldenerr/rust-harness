@@ -83,18 +83,26 @@ impl MetricsCollector {
     /// - `duration`: 请求耗时
     /// - `is_error`: 是否出错（用于错误计数和熔断器）
     pub fn record(&self, service: &str, duration: Duration, is_error: bool) {
-        // 如果服务不存在则自动创建（惰性初始化）
-        let entry = self
+        // 快速路径：服务已存在，直接用引用查找（零分配）
+        if let Some(m) = self.services.get(service) {
+            Self::record_into(m.value(), duration, is_error, service);
+            return;
+        }
+        // 慢速路径：首次出现，需要插入新条目
+        let m = self
             .services
             .entry(service.to_string())
             .or_insert_with(PerServiceMetrics::new);
-        let m = entry.value();
+        Self::record_into(&*m, duration, is_error, service);
+    }
+
+    /// 将指标写入 PerServiceMetrics（内部辅助方法）
+    fn record_into(m: &PerServiceMetrics, duration: Duration, is_error: bool, service: &str) {
         let ns = duration.as_nanos() as u64;
 
         // 原子更新内存指标
         m.total_requests.fetch_add(1, Ordering::Relaxed);
         m.total_latency_ns.fetch_add(ns, Ordering::Relaxed);
-        // fetch_max: 如果当前值 < ns，则更新为 ns（追踪最大延迟）
         m.max_latency_ns.fetch_max(ns, Ordering::Relaxed);
         {
             let mut samples = m.latency_samples_ns.lock().unwrap();
@@ -108,9 +116,7 @@ impl MetricsCollector {
         }
 
         // 导出到 Prometheus（供 Grafana 可视化）
-        // Counter：累计请求数（通过 rate() 函数可算出 QPS）
         metrics::counter!("harness_requests_total", "service" => service.to_string()).increment(1);
-        // Histogram：请求延迟分布（可计算 P50/P95/P99）
         metrics::histogram!(
             "harness_request_duration_seconds",
             "service" => service.to_string()
